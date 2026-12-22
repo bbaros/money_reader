@@ -6,6 +6,7 @@ export interface ParsedEmail {
 export interface Footnote {
     id: number;
     content: string;
+    htmlContent?: string;
     originalHtml?: string;
 }
 
