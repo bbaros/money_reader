@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import * as fs from 'fs';
 
-const APP_URL = 'http://localhost:5173/money_reader/';
+const APP_URL = 'http://localhost:5173/';
 
 test.describe('Mobile usability', () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
