@@ -7,19 +7,129 @@ export class EmailParseError extends Error {
     }
 }
 
+function normalizeInlineWhitespace(text: string): string {
+    return text.replace(/\s+/g, ' ').trim();
+}
+
+function stripLeadingFootnoteNumber(text: string, id: number): string {
+    const pattern = new RegExp(`^\\s*\\[${id}\\]\\s*`);
+    return text.replace(pattern, '').trim();
+}
+
 function stripHtmlTags(html: string): string {
     if (typeof document === 'undefined') {
-        return html.replace(/<[^>]*>/g, '');
+        return normalizeInlineWhitespace(html.replace(/<[^>]*>/g, ' '));
     }
 
     const tempDiv = document.createElement('div');
     tempDiv.innerHTML = html;
-    return tempDiv.textContent || tempDiv.innerText || '';
+
+    // Preserve paragraph breaks between block elements while collapsing raw HTML indentation.
+    const blocks = tempDiv.querySelectorAll('p, div, li, blockquote');
+    if (blocks.length > 0) {
+        const paragraphs: string[] = [];
+        const walk = (node: Node) => {
+            if (node.nodeType === Node.ELEMENT_NODE) {
+                const el = node as HTMLElement;
+                const tag = el.tagName.toLowerCase();
+                if (['script', 'style', 'iframe'].includes(tag)) return;
+                if (tag === 'p' || tag === 'li' || tag === 'blockquote') {
+                    const text = normalizeInlineWhitespace(el.textContent || '');
+                    if (text) paragraphs.push(text);
+                    return;
+                }
+                el.childNodes.forEach(walk);
+            } else if (node.nodeType === Node.TEXT_NODE) {
+                const text = normalizeInlineWhitespace(node.textContent || '');
+                if (text) paragraphs.push(text);
+            }
+        };
+        tempDiv.childNodes.forEach(walk);
+        if (paragraphs.length > 0) {
+            return paragraphs.join('\n\n');
+        }
+    }
+
+    return normalizeInlineWhitespace(tempDiv.textContent || tempDiv.innerText || '');
+}
+
+function sanitizeFootnoteHtml(html: string, id: number): string | undefined {
+    if (typeof document === 'undefined') {
+        return undefined;
+    }
+
+    const tempDiv = document.createElement('div');
+    tempDiv.innerHTML = html;
+
+    // Remove unsafe or non-content tags.
+    tempDiv.querySelectorAll('script, style, iframe, object, embed, form').forEach(el => el.remove());
+
+    // Remove empty anchor targets like <a name="footnote-1"></a>.
+    tempDiv.querySelectorAll('a').forEach(anchor => {
+        const href = (anchor.getAttribute('href') || '').trim();
+        if (!href && !(anchor.textContent || '').trim()) {
+            anchor.remove();
+        }
+    });
+
+    // Clean attributes and make external links open safely in a new tab.
+    tempDiv.querySelectorAll('*').forEach(el => {
+        Array.from(el.attributes).forEach(attr => {
+            const name = attr.name.toLowerCase();
+            if (name.startsWith('on') || ['style', 'class', 'id', 'width', 'height', 'bgcolor', 'align'].includes(name)) {
+                el.removeAttribute(attr.name);
+            }
+        });
+
+        if (el.tagName.toLowerCase() === 'a') {
+            const href = (el.getAttribute('href') || '').trim();
+            if (/^\s*(?:javascript|data):/i.test(href)) {
+                el.removeAttribute('href');
+            } else if (href && !href.startsWith('#')) {
+                el.setAttribute('target', '_blank');
+                el.setAttribute('rel', 'noopener noreferrer');
+            }
+        }
+    });
+
+    // Collapse HTML source indentation inside text nodes and strip leading "[id]" once.
+    const leadingPattern = new RegExp(`^\\s*\\[${id}\\]\\s*`);
+    let strippedPrefix = false;
+    const walker = document.createTreeWalker(tempDiv, NodeFilter.SHOW_TEXT);
+    const textNodes: Text[] = [];
+    let current = walker.nextNode();
+    while (current) {
+        textNodes.push(current as Text);
+        current = walker.nextNode();
+    }
+    for (const node of textNodes) {
+        let value = (node.nodeValue || '').replace(/[\r\n\t\u00A0]+/g, ' ').replace(/ {2,}/g, ' ');
+        if (!strippedPrefix && value.trim().length > 0) {
+            const updated = value.replace(leadingPattern, '');
+            if (updated !== value) {
+                value = updated;
+            }
+            strippedPrefix = true;
+        }
+        node.nodeValue = value;
+    }
+
+    // Remove empty block wrappers left over after cleaning (preserve inline spacing).
+    tempDiv.querySelectorAll('p, div').forEach(el => {
+        if (!el.querySelector('img, br') && !(el.textContent || '').trim()) {
+            el.remove();
+        }
+    });
+
+    const cleaned = tempDiv.innerHTML.trim();
+    return cleaned || undefined;
 }
 
 function convertHtmlToDisplayHtml(html: string): string {
     let cleanHtml = html;
 
+    cleanHtml = cleanHtml.replace(/<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+    cleanHtml = cleanHtml.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
     cleanHtml = cleanHtml.replace(/style\s*=\s*"[^"]*"/gi, '');
     cleanHtml = cleanHtml.replace(/class\s*=\s*"[^"]*"/gi, '');
     cleanHtml = cleanHtml.replace(/<o:p[^>]*>.*?<\/o:p>/gi, '');
@@ -45,6 +155,19 @@ function convertHtmlToDisplayHtml(html: string): string {
                 return match;
             }
             return `<a href="#footnote-${id}" class="footnote-link" data-footnote-id="${id}">[${id}]</a>`;
+        }
+    );
+
+    // Ensure external links open in a new tab so mobile readers don't lose their place.
+    cleanHtml = cleanHtml.replace(
+        /<a\b([^>]*?)href\s*=\s*(["'])(https?:\/\/[^"']+)\2([^>]*)>/gi,
+        (_match, beforeHref: string, quote: string, url: string, afterHref: string) => {
+            const attrs = `${beforeHref} ${afterHref}`;
+            const hasTarget = /\btarget\s*=/i.test(attrs);
+            const hasRel = /\brel\s*=/i.test(attrs);
+            const extraTarget = hasTarget ? '' : ' target="_blank"';
+            const extraRel = hasRel ? '' : ' rel="noopener noreferrer"';
+            return `<a${beforeHref}href=${quote}${url}${quote}${afterHref}${extraTarget}${extraRel}>`;
         }
     );
 
@@ -196,15 +319,16 @@ function extractBloombergFootnotes(footnotesSection: string): Footnote[] {
     const footnotes: Footnote[] = [];
     const foundIds = new Set<number>();
 
-    const addFootnote = (idValue: string, htmlContent: string) => {
+    const addFootnote = (idValue: string, rawHtml: string) => {
         const idMatch = idValue.match(/footnote[-_]?(\d+)/i) || idValue.match(/^\[(\d+)\]/);
         if (!idMatch) return;
 
         const id = parseInt(idMatch[1], 10);
-        const content = stripHtmlTags(htmlContent).trim();
+        const content = stripLeadingFootnoteNumber(stripHtmlTags(rawHtml), id);
         if (content && !foundIds.has(id)) {
             foundIds.add(id);
-            footnotes.push({ id, content, originalHtml: htmlContent });
+            const htmlContent = sanitizeFootnoteHtml(rawHtml, id);
+            footnotes.push({ id, content, htmlContent, originalHtml: rawHtml });
         }
     };
 
