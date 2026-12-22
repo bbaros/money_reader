@@ -75,6 +75,43 @@ test.describe('Mobile usability', () => {
         await page.getByRole('button', { name: 'Resume' }).click();
         await expect(page.getByText('Are index funds illegal?')).toBeVisible();
     });
+
+    test('header Paste & Parse replaces the active email directly without going back', async ({ page }) => {
+        const firstEmail = fs.readFileSync('tests/test_email.html', 'utf-8');
+        const secondEmail = fs.readFileSync('tests/sample_money_stuff_2026.html', 'utf-8');
+
+        await page.addInitScript((html) => {
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: {
+                    read: async () => [{
+                        types: ['text/html'],
+                        getType: async () => new Blob([html], { type: 'text/html' }),
+                    }],
+                    readText: async () => html,
+                },
+            });
+        }, secondEmail);
+
+        await page.goto(APP_URL);
+        await page.locator('textarea[placeholder="Paste your Matt Levine Money Stuff email here..."]').fill(firstEmail);
+        await page.getByRole('button', { name: 'Parse Email' }).click();
+        await expect(page.getByText('Are index funds illegal?')).toBeVisible();
+
+        const headerPasteBtn = page.getByRole('button', { name: 'Paste & Parse' });
+        await expect(headerPasteBtn).toBeVisible();
+
+        const overflowCheck = await page.evaluate(() => ({
+            docScrollWidth: document.documentElement.scrollWidth,
+            viewportWidth: window.innerWidth,
+        }));
+        expect(overflowCheck.docScrollWidth).toBeLessThanOrEqual(overflowCheck.viewportWidth);
+
+        await headerPasteBtn.click();
+        await expect(page.getByText('Oh Jensen')).toBeVisible();
+        await expect(page.getByRole('button', { name: '3 footnotes' })).toBeVisible();
+        await expect(page.getByText('Loaded new email (3 footnotes)')).toBeVisible();
+    });
 });
 
 test.describe('Desktop popover anchoring', () => {
@@ -87,6 +124,7 @@ test.describe('Desktop popover anchoring', () => {
         await page.locator('textarea[placeholder="Paste your Matt Levine Money Stuff email here..."]').fill(emailContent);
         await page.getByRole('button', { name: 'Parse Email' }).click();
         await expect(page.getByText('Are index funds illegal?')).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Paste & Parse' })).toBeVisible();
 
         const fn1 = page.locator('.footnote-ref[data-footnote-id="1"], .footnote-link[data-footnote-id="1"]').first();
         await fn1.scrollIntoViewIfNeeded();

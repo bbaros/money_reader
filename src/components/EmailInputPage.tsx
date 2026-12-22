@@ -24,7 +24,7 @@ import {
     History
 } from '@mui/icons-material';
 import { ParsedEmail } from '../utils/types';
-import { findFootnoteReferences, parseMatthewLevineEmail } from '../utils/emailParser';
+import { readEmailFromClipboard, shouldWarnMissingFootnotes } from '../utils/clipboard';
 
 interface EmailInputPageProps {
     onEmailParsed: (parsedEmail: ParsedEmail) => void;
@@ -70,28 +70,10 @@ const EmailInputPage: React.FC<EmailInputPageProps> = ({
             return;
         }
 
-        try {
-            const localParsed = parseMatthewLevineEmail(contentToParse);
-
-            const references = findFootnoteReferences(localParsed.mainContent);
-            const footnoteIds = localParsed.footnotes.map(f => f.id);
-            const missingDefinitions = references.filter(id => !footnoteIds.includes(id));
-            const normalizedText = contentToParse.replace(/<[^>]*>/g, ' ');
-            const hasEmailEnding = /Follow\s+Us|You\s+received\s+this\s+message\s+because\s+you\s+are\s+subscribed\s+to\s+Bloomberg/i.test(normalizedText);
-
-            // Do not block emails where footnote extraction found nothing, or whose Bloomberg footer confirms the copy reached the end.
-            if (
-                footnoteIds.length > 0 &&
-                references.length > 0 &&
-                missingDefinitions.length > 0 &&
-                !hasEmailEnding
-            ) {
-                setPendingContent(contentToParse);
-                setShowWarning(true);
-                return;
-            }
-        } catch {
-            // If local parse fails (e.g. invalid format), let the main handler try and set the error state
+        if (shouldWarnMissingFootnotes(contentToParse)) {
+            setPendingContent(contentToParse);
+            setShowWarning(true);
+            return;
         }
 
         await callOnParseEmailSafe(contentToParse);
@@ -116,49 +98,15 @@ const EmailInputPage: React.FC<EmailInputPageProps> = ({
 
     const handlePasteAndParse = async () => {
         setClipboardError(null);
-        let text = '';
-        let permissionError = false;
+        const { text, error: readError } = await readEmailFromClipboard();
 
-        try {
-            if (navigator.clipboard && navigator.clipboard.read) {
-                const clipboardItems = await navigator.clipboard.read();
-                for (const item of clipboardItems) {
-                    if (item.types.includes('text/html')) {
-                        const blob = await item.getType('text/html');
-                        text = await blob.text();
-                        break;
-                    }
-                    if (item.types.includes('text/plain')) {
-                        const blob = await item.getType('text/plain');
-                        text = await blob.text();
-                        break;
-                    }
-                }
-            }
-
-            if (!text && navigator.clipboard && navigator.clipboard.readText) {
-                text = await navigator.clipboard.readText();
-            }
-        } catch (err) {
-            console.error('Failed to paste from clipboard:', err);
-            permissionError = true;
-            if (navigator.clipboard && navigator.clipboard.readText) {
-                try {
-                    text = await navigator.clipboard.readText();
-                    permissionError = false;
-                } catch (readTextErr) {
-                    console.error('Failed to read clipboard text:', readTextErr);
-                }
-            }
-        }
-
-        if (text && text.trim()) {
+        if (text) {
             setEmailContent(text);
             handleParseEmail(text);
             return;
         }
 
-        if (permissionError || !navigator.clipboard) {
+        if (readError === 'blocked') {
             setClipboardError('Clipboard access was blocked by your browser. Tap the box below and paste manually.');
         } else {
             setClipboardError('Your clipboard looks empty. Copy the email from your mail app first, or paste directly below.');

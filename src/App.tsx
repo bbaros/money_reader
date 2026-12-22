@@ -9,6 +9,13 @@ import {
     Button,
     Chip,
     Tooltip,
+    Snackbar,
+    Alert,
+    Dialog,
+    DialogTitle,
+    DialogContent,
+    DialogContentText,
+    DialogActions,
     useMediaQuery
 } from '@mui/material';
 import Brightness4Icon from '@mui/icons-material/Brightness4';
@@ -18,9 +25,17 @@ import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import ZoomInIcon from '@mui/icons-material/ZoomIn';
 import ZoomOutIcon from '@mui/icons-material/ZoomOut';
 import FormatListNumberedIcon from '@mui/icons-material/FormatListNumbered';
+import ContentPasteIcon from '@mui/icons-material/ContentPaste';
 import { EmailInputPage, EmailReaderPage } from './components';
 import { useEmailData } from './hooks/useEmailData';
 import { useReaderSettings } from './hooks/useReaderSettings';
+import { readEmailFromClipboard, shouldWarnMissingFootnotes } from './utils/clipboard';
+
+interface HeaderNotice {
+    message: string;
+    severity: 'success' | 'warning' | 'error';
+    showGoToInput?: boolean;
+}
 
 function App() {
     const [mode, setMode] = useState<PaletteMode>(() => {
@@ -29,6 +44,8 @@ function App() {
     });
     const [readProgress, setReadProgress] = useState(0);
     const [allFootnotesOpen, setAllFootnotesOpen] = useState(false);
+    const [pendingHeaderPaste, setPendingHeaderPaste] = useState<string | null>(null);
+    const [headerNotice, setHeaderNotice] = useState<HeaderNotice | null>(null);
     const pendingScrollRestoreRef = useRef<number | null>(null);
 
     useEffect(() => {
@@ -176,7 +193,59 @@ function App() {
 
     const handleBackToInput = () => {
         saveScrollPosition(window.scrollY);
+        setHeaderNotice(null);
         clearEmailData();
+    };
+
+    const parseFromHeader = async (content: string) => {
+        try {
+            pendingScrollRestoreRef.current = 0;
+            setAllFootnotesOpen(false);
+            const parsed = await parseEmail(content);
+            setHeaderNotice({
+                severity: 'success',
+                message: `Loaded new email (${parsed.footnotes.length} ${parsed.footnotes.length === 1 ? 'footnote' : 'footnotes'})`,
+            });
+        } catch (err) {
+            setHeaderNotice({
+                severity: 'error',
+                message: err instanceof Error ? err.message : 'Failed to parse pasted email.',
+            });
+        }
+    };
+
+    const handleHeaderPasteAndParse = async () => {
+        const { text, error: readError } = await readEmailFromClipboard();
+
+        if (!text) {
+            if (readError === 'blocked') {
+                setHeaderNotice({
+                    severity: 'warning',
+                    message: 'Clipboard access was blocked. Paste manually on the input screen.',
+                    showGoToInput: true,
+                });
+            } else {
+                setHeaderNotice({
+                    severity: 'warning',
+                    message: 'Your clipboard looks empty. Copy an email first and try again.',
+                });
+            }
+            return;
+        }
+
+        if (shouldWarnMissingFootnotes(text)) {
+            setPendingHeaderPaste(text);
+            return;
+        }
+
+        await parseFromHeader(text);
+    };
+
+    const handleContinueHeaderPaste = () => {
+        if (pendingHeaderPaste) {
+            void parseFromHeader(pendingHeaderPaste);
+        }
+        setPendingHeaderPaste(null);
     };
 
     const handleFootnoteClick = (footnoteId: number | null) => {
@@ -270,7 +339,7 @@ function App() {
                                         color: 'primary.main',
                                         fontWeight: 700,
                                         fontSize: '1.1rem',
-                                        display: { xs: 'none', sm: 'block' },
+                                        display: { xs: 'none', md: 'block' },
                                     }}
                                 >
                                     Money Stuff Reader
@@ -295,6 +364,34 @@ function App() {
                         <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0, gap: { xs: 0, sm: 0.25 } }}>
                             {currentPage === 'reader' && (
                                 <>
+                                    {isMobile ? (
+                                        <Tooltip title="Paste & Parse" describeChild>
+                                            <span>
+                                                <IconButton
+                                                    onClick={handleHeaderPasteAndParse}
+                                                    disabled={isLoading}
+                                                    color="primary"
+                                                    aria-label="Paste & Parse"
+                                                    size="small"
+                                                    sx={{ mr: 0.25 }}
+                                                >
+                                                    <ContentPasteIcon fontSize="small" />
+                                                </IconButton>
+                                            </span>
+                                        </Tooltip>
+                                    ) : (
+                                        <Button
+                                            onClick={handleHeaderPasteAndParse}
+                                            disabled={isLoading}
+                                            variant="outlined"
+                                            size="small"
+                                            startIcon={<ContentPasteIcon fontSize="small" />}
+                                            sx={{ mr: 0.75, flexShrink: 0 }}
+                                        >
+                                            Paste &amp; Parse
+                                        </Button>
+                                    )}
+
                                     <Tooltip title="Decrease font size" describeChild>
                                         <span>
                                             <IconButton
@@ -422,6 +519,56 @@ function App() {
                         )
                     )}
                 </Box>
+
+                <Snackbar
+                    open={Boolean(headerNotice)}
+                    autoHideDuration={headerNotice?.severity === 'success' ? 3000 : 5000}
+                    onClose={() => setHeaderNotice(null)}
+                    anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+                >
+                    {headerNotice ? (
+                        <Alert
+                            severity={headerNotice.severity}
+                            onClose={() => setHeaderNotice(null)}
+                            action={
+                                headerNotice.showGoToInput ? (
+                                    <Button color="inherit" size="small" onClick={handleBackToInput}>
+                                        Paste manually
+                                    </Button>
+                                ) : undefined
+                            }
+                            sx={{ width: '100%' }}
+                        >
+                            {headerNotice.message}
+                        </Alert>
+                    ) : undefined}
+                </Snackbar>
+
+                <Dialog
+                    open={Boolean(pendingHeaderPaste)}
+                    onClose={() => setPendingHeaderPaste(null)}
+                    aria-labelledby="header-warning-dialog-title"
+                    aria-describedby="header-warning-dialog-description"
+                >
+                    <DialogTitle id="header-warning-dialog-title">
+                        Warning: Missing Footnotes
+                    </DialogTitle>
+                    <DialogContent>
+                        <DialogContentText id="header-warning-dialog-description">
+                            It looks like the email in your clipboard contains footnote references (e.g., [1]), but some footnotes are missing.
+                            <br /><br />
+                            This usually happens if the email was clipped by your email client (e.g., &ldquo;Message clipped&rdquo; / &ldquo;View entire message&rdquo;).
+                        </DialogContentText>
+                    </DialogContent>
+                    <DialogActions sx={{ px: 3, pb: 2 }}>
+                        <Button onClick={() => setPendingHeaderPaste(null)} color="inherit">
+                            Keep Current Email
+                        </Button>
+                        <Button onClick={handleContinueHeaderPaste} variant="contained" autoFocus>
+                            Continue Anyway
+                        </Button>
+                    </DialogActions>
+                </Dialog>
             </Box>
         </ThemeProvider>
     );
